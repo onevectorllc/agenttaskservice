@@ -257,8 +257,8 @@ answers "how long do tasks like this take elsewhere?" from finished tasks with a
 measured `active_min` (outcomes `abandoned`, `split`, `cancelled` and `rejected`
 don't count). A line with `"corrects": "<id>"` replaces the task or phase line
 with that id (fields it leaves out are gone, so send the whole corrected line);
-for forecasts, `corrects` names the `at` of the line it replaces, narrowed by
-`scope` when given.
+for forecasts, `corrects` names the `at` of the line it replaces (the
+replacement keeps that `at`), plus `scope` when several lines share it.
 
 - `median_h` and `p90_h`: median and 90th percentile of active time, in hours
   (linear interpolation between ranks)

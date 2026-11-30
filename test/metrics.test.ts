@@ -112,7 +112,7 @@ describe("AC-31: numbers, not content", () => {
     expect(r.dropped_fields).toEqual(["active_min", "eta_h", "id", "kind", "rework", "started"]);
   });
 
-  it("AC-31 (review B4): names, paths and sentences don't fit in id, kind, outcome or other short fields", () => {
+  it("AC-31 (review B4): paths, spaced sentences and words outside the vocabularies don't fit in id, kind, outcome or other short fields (a short id like a.b still can)", () => {
     const r = store.metrics.push("laptop", "proj-a", "tasks", [
       task(1, { id: "src/auth/login.ts", phase: "P1+bob", kind: "fix-acme-corp-payroll-leak", outcome: "called+bob.smith", confidence: "sure", size: "huge" }),
     ]);
