@@ -14,21 +14,32 @@ export type MetricFile = (typeof METRIC_FILES)[number];
 
 /** The most lines one push may carry. A larger history is sent in several pushes. */
 export const MAX_LINES_PER_PUSH = 1000;
+/** The most lines one project's file may hold, which bounds the cost of a report. */
+export const MAX_LINES_PER_FILE = 50_000;
 const MAX_LINE_BYTES = 4096;
 const MAX_TEXT = 500;
 
-type Kind = "token" | "time" | "number" | "int" | "count_or_ids" | "text";
+type Kind = "id" | "ref" | "size" | "kind" | "outcome" | "confidence" | "ftype" | "time" | "number" | "int" | "count_or_ids" | "text";
 
-const TOKEN = /^[A-Za-z0-9][A-Za-z0-9._:+/-]{0,63}$/;
-const TIME = /^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?(?:Z|[+-]\d{2}:?\d{2})?)?$/;
+/** Ids of tasks, phases and scopes: short, no spaces, slashes or other punctuation that would let a path or a sentence through. */
+const ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,23}$/;
+const TIME = /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.\d{1,9})?)?(Z|[+-]\d{2}:?\d{2}))?$/;
+/** Fixed vocabularies. Values are matched without regard to case and stored as written here. */
+const ENUMS: Record<"size" | "kind" | "outcome" | "confidence" | "ftype", string[]> = {
+  size: ["XS", "S", "M", "L", "XL"],
+  kind: ["feature", "bug", "CR", "refactor", "docs", "test", "ops"],
+  outcome: ["done", "abandoned", "split", "cancelled", "rejected"],
+  confidence: ["high", "medium", "low"],
+  ftype: ["plan", "reforecast", "warning"],
+};
 
 /** The fields each file may send (the plugin's C2 list), with their types. `text` fields need the opt-in. */
 const FIELDS: Record<MetricFile, Record<string, Kind>> = {
   tasks: {
-    id: "token",
-    phase: "token",
-    size: "token",
-    kind: "token",
+    id: "id",
+    phase: "id",
+    size: "size",
+    kind: "kind",
     eta_h: "number",
     p90_h: "number",
     started: "time",
@@ -36,27 +47,27 @@ const FIELDS: Record<MetricFile, Record<string, Kind>> = {
     blocked_min: "number",
     active_min: "number",
     rework: "int",
-    outcome: "token",
+    outcome: "outcome",
     bias: "number",
-    confidence: "token",
+    confidence: "confidence",
     tokens: "number",
-    corrects: "token",
+    corrects: "id",
     title: "text",
     note: "text",
   },
   forecasts: {
     at: "time",
-    scope: "token",
-    type: "token",
+    scope: "id",
+    type: "ftype",
     eta_h: "number",
     p90_h: "number",
     finish: "time",
     finish_p90: "time",
-    corrects: "token",
+    corrects: "ref",
     reason: "text",
   },
   phases: {
-    id: "token",
+    id: "id",
     planned_h: "number",
     actual_h: "number",
     tasks: "count_or_ids",
@@ -67,11 +78,52 @@ const FIELDS: Record<MetricFile, Record<string, Kind>> = {
     bias_after: "number",
     planned_finish: "time",
     actual_finish: "time",
-    corrects: "token",
+    corrects: "id",
     title: "text",
     note: "text",
   },
 };
+
+/** A real calendar date, and with a time of day an explicit zone (Z or an offset). */
+export function validTime(v: string): boolean {
+  const m = TIME.exec(v);
+  if (!m) return false;
+  const [, y, mo, d, hh, mm, ss] = m;
+  const date = new Date(Date.UTC(Number(y), Number(mo) - 1, Number(d)));
+  if (date.getUTCFullYear() !== Number(y) || date.getUTCMonth() !== Number(mo) - 1 || date.getUTCDate() !== Number(d)) return false;
+  if (hh !== undefined && (Number(hh) > 23 || Number(mm) > 59 || (ss !== undefined && Number(ss) > 59))) return false;
+  return Number.isFinite(Date.parse(hh === undefined ? `${y}-${mo}-${d}T00:00:00Z` : v.replace(" ", "T")));
+}
+
+/** The stored value, or undefined when the value is not allowed for this kind of field. */
+function accept(kind: Kind, v: unknown): unknown {
+  if (v === null) return kind === "id" || kind === "ref" || kind === "text" || kind === "ftype" ? undefined : null;
+  switch (kind) {
+    case "id":
+      return typeof v === "string" && ID.test(v) ? v : undefined;
+    case "ref":
+      return typeof v === "string" && (ID.test(v) || validTime(v)) ? v : undefined;
+    case "size":
+    case "kind":
+    case "outcome":
+    case "confidence":
+    case "ftype":
+      return typeof v === "string" ? ENUMS[kind].find((e) => e.toLowerCase() === v.toLowerCase()) : undefined;
+    case "time":
+      return typeof v === "string" && validTime(v) ? v : undefined;
+    case "number":
+      return typeof v === "number" && Number.isFinite(v) && v >= 0 && v < 1e12 ? v : undefined;
+    case "int":
+      return typeof v === "number" && Number.isInteger(v) && v >= 0 && v < 1e9 ? v : undefined;
+    case "count_or_ids":
+      return (typeof v === "number" && Number.isInteger(v) && v >= 0 && v < 1e9) ||
+        (Array.isArray(v) && v.length <= 500 && v.every((x) => typeof x === "string" && ID.test(x)))
+        ? v
+        : undefined;
+    case "text":
+      return typeof v === "string" && v.length <= MAX_TEXT ? v : undefined;
+  }
+}
 
 export type MaxSeq = Record<MetricFile, number>;
 
@@ -110,27 +162,6 @@ function canonical(o: Record<string, unknown>): string {
   return JSON.stringify(Object.fromEntries(Object.entries(o).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))));
 }
 
-function valid(kind: Kind, v: unknown): boolean {
-  if (v === null) return kind !== "token" && kind !== "text";
-  switch (kind) {
-    case "token":
-      return typeof v === "string" && TOKEN.test(v);
-    case "time":
-      return typeof v === "string" && TIME.test(v);
-    case "number":
-      return typeof v === "number" && Number.isFinite(v) && Math.abs(v) < 1e12;
-    case "int":
-      return typeof v === "number" && Number.isInteger(v) && v >= 0 && v < 1e9;
-    case "count_or_ids":
-      return (
-        (typeof v === "number" && Number.isInteger(v) && v >= 0 && v < 1e9) ||
-        (Array.isArray(v) && v.length <= 500 && v.every((x) => typeof x === "string" && TOKEN.test(x)))
-      );
-    case "text":
-      return typeof v === "string" && v.length <= MAX_TEXT;
-  }
-}
-
 /** Keep only the allowed, well-typed fields of one line. Exported for the client, which strips before sending. */
 export function sanitizeLine(file: MetricFile, line: Record<string, unknown>, sendTitles: boolean): { data: Record<string, unknown>; dropped: string[] } {
   const allowed = FIELDS[file];
@@ -139,11 +170,12 @@ export function sanitizeLine(file: MetricFile, line: Record<string, unknown>, se
   for (const [k, v] of Object.entries(line)) {
     if (k === "seq") continue;
     const kind = allowed[k];
-    if (!kind || (kind === "text" && !sendTitles) || !valid(kind, v)) {
+    const value = kind && (kind !== "text" || sendTitles) ? accept(kind, v) : undefined;
+    if (value === undefined) {
       dropped.push(k);
       continue;
     }
-    data[k] = v;
+    data[k] = value;
   }
   return { data, dropped };
 }
@@ -222,6 +254,7 @@ export class Metrics {
     const get = this.db.prepare("SELECT data FROM metrics_lines WHERE project = ? AND file = ? AND seq = ?");
     const put = this.db.prepare("INSERT INTO metrics_lines (project, file, seq, data, received_at, pushed_by) VALUES (?, ?, ?, ?, ?, ?)");
     const at = this.now().toISOString();
+    let count = (this.db.prepare("SELECT COUNT(*) AS n FROM metrics_lines WHERE project = ? AND file = ?").get(project, file) as { n: number }).n;
     this.db.transaction(() => {
       lines.forEach((raw, index) => {
         if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
@@ -247,7 +280,12 @@ export class Metrics {
           else result.conflicts.push(seq);
           return;
         }
+        if (count >= MAX_LINES_PER_FILE) {
+          result.rejected.push({ index, reason: `the store keeps at most ${MAX_LINES_PER_FILE} ${file} lines per project` });
+          return;
+        }
         put.run(project, file, seq, text, at, actor);
+        count++;
         result.stored++;
       });
     })();

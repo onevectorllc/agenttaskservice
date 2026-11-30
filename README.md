@@ -219,13 +219,18 @@ that can be rebuilt from the repos at any time.
     `rework`, `tokens`, `bias_after`, `planned_finish`, `actual_finish`
   - any file: `corrects`
 
-  Values are checked too: ids, sizes and kinds must be short tokens (no spaces),
-  times ISO 8601, numbers finite. Titles, notes and reasons (`title`, `note`,
+  Values are checked too, so free text can't ride in an allowed field: ids,
+  phases and scopes are short ids (letters, digits, `.`, `_`, `-`, up to 24);
+  `size` is one of XS, S, M, L, XL; `kind` one of feature, bug, CR, refactor,
+  docs, test, ops; `outcome` one of done, abandoned, split, cancelled, rejected;
+  `confidence` high, medium or low; forecast `type` plan, reforecast or warning;
+  times are real ISO 8601 dates, with `Z` or an offset when they have a time of
+  day; numbers are finite and not negative. Titles, notes and reasons (`title`, `note`,
   `reason`) are kept only for a project the server owner opts in with
   `metrics opt-in <project> --titles on`; turning it off also removes text
   already stored.
-- **Limits.** Up to 1,000 lines per push and 4 KB per line, within
-  `server.max_body_bytes`.
+- **Limits.** Up to 1,000 lines per push, 4 KB per line (within
+  `server.max_body_bytes`) and 50,000 lines per file per project.
 
 ### Pushing from a project
 
