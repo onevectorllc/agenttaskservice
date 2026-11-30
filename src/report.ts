@@ -61,6 +61,8 @@ export interface Report {
     bias: number | null;
     forecast_finish: string | null;
     forecast_finish_p90: string | null;
+    /** The first plan's finish: what the forecast is measured against. */
+    expected_finish: string | null;
     warnings: number;
   };
   /** Finished tasks in end-time order. */
@@ -69,7 +71,7 @@ export interface Report {
   accuracy: { project: string; id: string; ended: string | null; ratio: number; rolling_median: number }[];
   phases: ReportPhase[];
   /** Only when one project is chosen. */
-  burnup: { points: { date: string; planned_h: number; actual_h: number }[]; finish: string | null; finish_p90: string | null } | null;
+  burnup: { points: { date: string; planned_h: number; actual_h: number }[]; finish: string | null; finish_p90: string | null; target: string | null } | null;
   tokens_measured: boolean;
   comparison: ProjectRow[];
   warnings: { project: string; at: string; scope: string | null; eta_h: number | null; finish: string | null; reason: string | null }[];
@@ -132,13 +134,15 @@ export function buildReport(all: MetricLine[], q: ReportQuery = {}): Report {
   }
 
   // Phases: from phase lines when the project logged them, else summed from tasks.
-  const phaseLines = effectiveLines(lines.filter((l) => l.file === "phases")).filter((l) => typeof l.data.id === "string");
+  const phaseLines = effectiveLines(lines.filter((l) => l.file === "phases"), "phases").filter((l) => typeof l.data.id === "string");
   const phases: ReportPhase[] = [];
   const keyed = new Map<string, ReportTask[]>();
   for (const t of tasks) {
     if (!t.phase) continue;
     const k = `${t.project}\u0000${t.phase}`;
-    keyed.set(k, [...(keyed.get(k) ?? []), t]);
+    const list = keyed.get(k);
+    if (list) list.push(t);
+    else keyed.set(k, [t]);
   }
   const seen = new Set<string>();
   for (const l of phaseLines) {
@@ -177,9 +181,12 @@ export function buildReport(all: MetricLine[], q: ReportQuery = {}): Report {
       tasks: ts.length,
     });
   }
+  if ((q.since || q.until) && phases.some((p) => p.source === "phase line")) {
+    notes.push("With a date filter, a phase's planned and actual hours come from its phase line (the whole phase); active, blocked and rework count only its tasks in range.");
+  }
   phases.sort((a, b) => (a.project !== b.project ? (a.project < b.project ? -1 : 1) : a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
 
-  const forecasts = effectiveLines(lines.filter((l) => l.file === "forecasts"))
+  const forecasts = effectiveLines(lines.filter((l) => l.file === "forecasts"), "forecasts")
     .map((l): Record<string, any> & { project: string; seq: number } => ({ ...(l.data as Record<string, any>), project: l.project, seq: l.seq }))
     .filter((f) => typeof f.at === "string")
     .sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : a.project < b.project ? -1 : a.project > b.project ? 1 : a.seq - b.seq));
@@ -190,12 +197,14 @@ export function buildReport(all: MetricLine[], q: ReportQuery = {}): Report {
   let burnup: Report["burnup"] = null;
   let finish: string | null = null;
   let finishP90: string | null = null;
+  let expected: string | null = null;
   if (projects.length === 1) {
     // The latest plan or re-forecast sets the finish; a warning only when nothing else has one.
     const withFinish = forecasts.filter((f) => typeof f.finish === "string");
     const latest = withFinish.filter((f) => f.type !== "warning").at(-1) ?? withFinish.at(-1);
     finish = latest?.finish ?? null;
     finishP90 = latest?.finish_p90 ?? null;
+    expected = withFinish.find((f) => f.type === "plan")?.finish ?? null;
     const points: { date: string; planned_h: number; actual_h: number }[] = [];
     let p = 0;
     let a = 0;
@@ -206,7 +215,7 @@ export function buildReport(all: MetricLine[], q: ReportQuery = {}): Report {
       if (points.length && points[points.length - 1].date === d) points[points.length - 1] = { date: d, planned_h: round(p)!, actual_h: round(a)! };
       else points.push({ date: d, planned_h: round(p)!, actual_h: round(a)! });
     }
-    burnup = { points, finish, finish_p90: finishP90 };
+    burnup = { points, finish, finish_p90: finishP90, target: expected };
   }
 
   const comparison: ProjectRow[] = projects.map((project) => {
@@ -218,7 +227,7 @@ export function buildReport(all: MetricLine[], q: ReportQuery = {}): Report {
       tasks: ts.length,
       planned_h: round(ts.reduce((s, t) => s + (t.eta_h ?? 0), 0))!,
       actual_h: round(ts.reduce((s, t) => s + t.active_min, 0) / 60)!,
-      within_eta: share(rated.filter((t) => t.actual_h! <= t.eta_h!).length, rated.length),
+      within_eta: share(rated.filter((t) => t.active_min <= t.eta_h! * 60).length, rated.length),
       within_p90: share(p90s.filter((t) => !t.over_p90).length, p90s.length),
       bias: lastTenBias(ts),
       blocked_min: ts.reduce((s, t) => s + (t.blocked_min ?? 0), 0),
@@ -235,11 +244,12 @@ export function buildReport(all: MetricLine[], q: ReportQuery = {}): Report {
       tasks_done: tasks.length,
       planned_h: round(tasks.reduce((s, t) => s + (t.eta_h ?? 0), 0))!,
       actual_h: round(tasks.reduce((s, t) => s + t.active_min, 0) / 60)!,
-      within_eta: share(rated.filter((t) => t.actual_h! <= t.eta_h!).length, rated.length),
+      within_eta: share(rated.filter((t) => t.active_min <= t.eta_h! * 60).length, rated.length),
       within_p90: share(p90s.filter((t) => !t.over_p90).length, p90s.length),
       bias: lastTenBias(tasks),
       forecast_finish: finish,
       forecast_finish_p90: finishP90,
+      expected_finish: expected,
       warnings: warnings.length,
     },
     tasks,
@@ -278,7 +288,7 @@ export function reportMarkdown(r: Report): string {
   out.push(
     table(
       ["Tasks done", "Planned h", "Actual h", "Within ETA", "Within P90", "Bias", "Forecast finish", "Warnings"],
-      [[t.tasks_done, t.planned_h, t.actual_h, pct(t.within_eta), pct(t.within_p90), num(t.bias), t.forecast_finish ? `${t.forecast_finish} (P90 ${t.forecast_finish_p90 ?? "n/a"})` : "n/a", t.warnings]],
+      [[t.tasks_done, t.planned_h, t.actual_h, pct(t.within_eta), pct(t.within_p90), num(t.bias), t.forecast_finish ? `${t.forecast_finish} (P90 ${t.forecast_finish_p90 ?? "n/a"}; planned ${t.expected_finish ?? "n/a"})` : "n/a", t.warnings]],
     ),
   );
   out.push("## Per-project comparison\n");
@@ -302,7 +312,7 @@ export function reportMarkdown(r: Report): string {
   out.push("## 4. Burn-up\n");
   if (!r.burnup) out.push("_Choose one project to see its burn-up._\n");
   else {
-    out.push(`Forecast finish: ${r.burnup.finish ?? "n/a"} · P90 finish: ${r.burnup.finish_p90 ?? "n/a"}\n\n`);
+    out.push(`Forecast finish: ${r.burnup.finish ?? "n/a"} · P90 finish: ${r.burnup.finish_p90 ?? "n/a"} · planned finish: ${r.burnup.target ?? "n/a"}\n\n`);
     out.push(table(["Date", "Cumulative planned h", "Cumulative actual h"], r.burnup.points.map((p) => [p.date, p.planned_h, p.actual_h])));
   }
   out.push("## 5. Where time went\n");

@@ -186,10 +186,10 @@ function burnup(r: Report): string {
   if (!r.burnup) return chart("4. Burn-up", "Cumulative planned against actual hours.", '<p class="muted">Choose one project in the filter to see its burn-up.</p>', "");
   const b = r.burnup;
   const table = htmlTable(["Date", "Cumulative planned h", "Cumulative actual h"], b.points.map((p) => [p.date, p.planned_h, p.actual_h]), [false, true, true]);
-  const pts = b.points.filter((p) => /^\d{4}-\d{2}-\d{2}$/.test(p.date));
-  if (!pts.length) return chart("4. Burn-up", "Cumulative planned against actual hours.", noData("finished tasks with end dates"), table);
   const t = (d: string) => Date.parse(`${d.slice(0, 10)}T00:00:00Z`);
-  const dates = [...pts.map((p) => t(p.date)), ...[b.finish, b.finish_p90].filter((d): d is string => !!d && !Number.isNaN(t(d))).map(t)];
+  const pts = b.points.filter((p) => /^\d{4}-\d{2}-\d{2}$/.test(p.date) && Number.isFinite(t(p.date)));
+  if (!pts.length) return chart("4. Burn-up", "Cumulative planned against actual hours.", noData("finished tasks with end dates"), table);
+  const dates = [...pts.map((p) => t(p.date)), ...[b.finish, b.finish_p90, b.target].filter((d): d is string => !!d && !Number.isNaN(t(d))).map(t)];
   const t0 = Math.min(...dates);
   const t1 = Math.max(...dates, t0 + 86_400_000);
   const x = (ms: number) => M.left + ((ms - t0) / (t1 - t0)) * IW;
@@ -201,8 +201,8 @@ function burnup(r: Report): string {
   const anchor = ["start", "middle", "end"];
   const xt = [t0, (t0 + t1) / 2, t1].map((ms, i) => `<text x="${x(ms).toFixed(1)}" y="${M.top + IH + 16}" text-anchor="${anchor[i]}">${new Date(ms).toISOString().slice(0, 10)}</text>`).join("");
   const body =
-    legend([["dash", "Cumulative planned (task ETAs)"], ["f1 line", "Cumulative actual"], ["", "Dashed verticals: forecast and P90 finish"]]) +
-    svg("Burn-up of planned vs actual hours", y.svg + path("planned_h", "ln") + path("actual_h", "l1") + dots + vline(b.finish, "forecast", 0) + vline(b.finish_p90, "P90", 14) + `<g class="ax">${xt}</g>`);
+    legend([["dash", "Cumulative planned (task ETAs)"], ["f1 line", "Cumulative actual"], ["", "Dashed verticals: planned, forecast and P90 finish"]]) +
+    svg("Burn-up of planned vs actual hours", y.svg + path("planned_h", "ln") + path("actual_h", "l1") + dots + vline(b.target, "planned", 28) + vline(b.finish, "forecast", 0) + vline(b.finish_p90, "P90", 14) + `<g class="ax">${xt}</g>`);
   return chart("4. Burn-up", "Cumulative planned hours against cumulative actual hours by end date, with the latest forecast finish.", body, table);
 }
 
@@ -278,7 +278,10 @@ function tiles(r: Report): string {
     tile(pct(t.within_eta), "within ETA"),
     tile(pct(t.within_p90), "within P90"),
     tile(t.bias === null ? "n/a" : fmt(t.bias), "bias (last 10)"),
-    tile(t.forecast_finish ? t.forecast_finish.slice(0, 10) : "n/a", t.forecast_finish_p90 ? `forecast finish (P90 ${t.forecast_finish_p90.slice(0, 10)})` : "forecast finish"),
+    tile(
+      t.forecast_finish ? t.forecast_finish.slice(0, 10) : "n/a",
+      `forecast finish${t.forecast_finish_p90 ? `, P90 ${t.forecast_finish_p90.slice(0, 10)}` : ""}${t.expected_finish ? `; planned ${t.expected_finish.slice(0, 10)}` : ""}`,
+    ),
     tile(String(t.warnings), "warnings"),
   ].join("")}</div>`;
 }

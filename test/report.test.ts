@@ -105,6 +105,49 @@ describe("AC-37/38: the cross-project report", () => {
     expect(buildReport(fixture().metrics.lines(), {}).burnup).toBeNull();
   });
 
+  it("review B1: plan lines sharing an at all count; the finish comes from the latest plan, not a warning", () => {
+    const s = new Store(openDb(":memory:"));
+    const at = "2026-12-01T09:00:00Z";
+    s.metrics.push("t", "p", "tasks", [{ seq: 1, id: "T1", eta_h: 1, active_min: 60, ended: "2026-12-01T12:00:00Z", outcome: "done" }]);
+    s.metrics.push("t", "p", "forecasts", [
+      { seq: 1, at, scope: "P1", type: "plan", finish: "2026-12-02", finish_p90: "2026-12-03" },
+      { seq: 2, at, scope: "P2", type: "plan", finish: "2026-12-05", finish_p90: "2026-12-07" },
+      { seq: 3, at, scope: "P2", type: "warning", finish: "2026-12-09" },
+    ]);
+    const r = buildReport(s.metrics.lines(), { projects: ["p"] });
+    expect(r.tiles).toMatchObject({ forecast_finish: "2026-12-05", forecast_finish_p90: "2026-12-07", expected_finish: "2026-12-02", warnings: 1 });
+  });
+
+  it("review minor 2: a task is never both within ETA and over P90", () => {
+    const s = new Store(openDb(":memory:"));
+    s.metrics.push("t", "p", "tasks", [{ seq: 1, id: "T1", eta_h: 2, p90_h: 2, active_min: 120.2, ended: "2026-12-01T12:00:00Z", outcome: "done" }]);
+    const r = buildReport(s.metrics.lines(), {});
+    expect(r.tasks[0].over_p90).toBe(true);
+    expect(r.tiles.within_eta).toBe(0);
+  });
+
+  it("review B2: a bad date already in the store never breaks the page", () => {
+    const s = new Store(openDb(":memory:"));
+    s.metrics.push("t", "p", "tasks", [{ seq: 1, id: "T1", eta_h: 1, active_min: 60, ended: "2026-12-01T12:00:00Z", outcome: "done" }]);
+    const db = (s.metrics as unknown as { db: import("better-sqlite3").Database }).db;
+    db.prepare("INSERT INTO metrics_lines (project, file, seq, data, received_at, pushed_by) VALUES ('p', 'tasks', 2, ?, 'x', 'x')").run(JSON.stringify({ id: "T2", eta_h: 1, active_min: 30, ended: "2026-13-45T10:00Z", outcome: "done" }));
+    db.prepare("INSERT INTO metrics_lines (project, file, seq, data, received_at, pushed_by) VALUES ('p', 'forecasts', 1, ?, 'x', 'x')").run(JSON.stringify({ at: "2026-12-01T00:00:00Z", type: "plan", finish: "2026-99-99" }));
+    const r = buildReport(s.metrics.lines(), { projects: ["p"] });
+    expect(() => reportHtml(r, { all: ["p"], chosen: ["p"] })).not.toThrow();
+  });
+
+  it("review B3: a large history builds in linear time", () => {
+    const s = new Store(openDb(":memory:"));
+    for (let b = 0; b < 30; b++) {
+      s.metrics.push("t", "big", "tasks", Array.from({ length: 1000 }, (_, i) => ({ seq: b * 1000 + i + 1, id: `T${b * 1000 + i + 1}`, phase: "P1", size: "M", kind: "feature", eta_h: 1, p90_h: 2, active_min: 50 + (i % 30), ended: "2026-11-01T12:00:00Z", outcome: "done" })));
+    }
+    const t0 = Date.now();
+    const r = buildReport(s.metrics.lines(), {});
+    reportHtml(r, { all: ["big"], chosen: [] });
+    expect(r.tasks).toHaveLength(30_000);
+    expect(Date.now() - t0).toBeLessThan(3000);
+  });
+
   it("per-project comparison and data notes", () => {
     const r = buildReport(fixture().metrics.lines(), {});
     expect(r.comparison.map((p) => [p.project, p.tasks, p.bias])).toEqual([
