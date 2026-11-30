@@ -134,6 +134,13 @@ describe("AC-34: calibration", () => {
       [4, "2026-11-26T10:00:00Z", undefined, "2026-12-31"],
     ]);
 
+    // A scope-less correction of the only line at that time keeps the line's scope.
+    store.metrics.push("l", "c", "forecasts", [
+      { seq: 1, at: "2026-11-05T00:00:00Z", scope: "P1", type: "plan", finish: "2026-11-20" },
+      { seq: 2, at: "2026-11-06T00:00:00Z", corrects: "2026-11-05T00:00:00Z", type: "plan", finish: "2026-11-21" },
+    ]);
+    expect(effectiveLines(store.metrics.lines(["c"]), "forecasts").map((l) => [l.data.scope, l.data.finish])).toEqual([["P1", "2026-11-21"]]);
+
     const many = Array.from({ length: 25_000 }, (_, i) => ({ project: "b", seq: i + 1, data: { at, scope: `S${i}`, type: "plan", finish: "2026-12-01" } as Record<string, unknown> }));
     const fixes = Array.from({ length: 25_000 }, (_, i) => ({ project: "b", seq: 25_001 + i, data: { at: "2026-11-02T00:00:00Z", corrects: at, scope: `S${i}`, type: "plan", finish: "2026-12-02" } as Record<string, unknown> }));
     const t0 = Date.now();

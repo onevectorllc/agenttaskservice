@@ -372,6 +372,9 @@ const UNFINISHED = new Set(["abandoned", "split", "cancelled", "rejected"]);
 
 type Keyed = { project: string; seq: number; data: Record<string, unknown> };
 
+/** Index key for a forecast's scope; no scope gets a value no id can take. */
+const scopeKey = (scope: unknown) => (typeof scope === "string" ? scope : "\u0001");
+
 /**
  * Apply corrections. A line with `corrects: X` replaces (not merges with) the line it corrects, keeping
  * that line's position: for tasks and phases X is the id; for forecasts X is the `at` of the corrected
@@ -393,17 +396,19 @@ export function effectiveLines(lines: Keyed[], file: MetricFile = "tasks"): Keye
       if (corrects) {
         const scope = l.data.scope;
         const base = `${l.project}\u0000${corrects}`;
-        const targets = (scope === undefined ? byAt.get(base) : byAt.get(`${base}\u0000${String(scope)}`)) ?? [];
+        const targets = (scope === undefined ? byAt.get(base) : byAt.get(`${base}\u0000${scopeKey(scope)}`)) ?? [];
         // Without a scope a correction is only clear when one line has that `at`; otherwise keep it as its own line.
         if (targets.length === 1 || (targets.length > 1 && scope !== undefined)) {
           const i = targets[targets.length - 1];
           const { corrects: _c, ...data } = l.data;
-          out[i] = { project: l.project, seq: out[i]!.seq, data: { ...data, at: corrects } };
+          // Keep what identifies the corrected line: its `at`, and its scope when the correction names none.
+          const keep = out[i]!.data.scope === undefined || data.scope !== undefined ? {} : { scope: out[i]!.data.scope };
+          out[i] = { project: l.project, seq: out[i]!.seq, data: { ...data, ...keep, at: corrects } };
           continue;
         }
       }
       if (at) {
-        for (const k of [at, `${at}\u0000${String(l.data.scope)}`]) {
+        for (const k of [at, `${at}\u0000${scopeKey(l.data.scope)}`]) {
           const list = byAt.get(k);
           if (list) list.push(out.length);
           else byAt.set(k, [out.length]);
