@@ -116,6 +116,33 @@ describe("AC-34: calibration", () => {
     ]);
   });
 
+  it("AC-34 (review R1-R3): a forecast correction keeps the original's at, needs a scope when lines share it, and is fast", async () => {
+    const { effectiveLines } = await import("../src/metrics.js");
+    const at = "2026-11-01T10:00:00Z";
+    store.metrics.push("l", "a", "forecasts", [
+      { seq: 1, at, scope: "P1", type: "plan", finish: "2026-12-02" },
+      { seq: 2, at, scope: "P2", type: "plan", finish: "2026-12-05" },
+      { seq: 3, at: "2026-11-25T10:00:00Z", corrects: at, scope: "P1", type: "plan", finish: "2026-12-03" },
+      { seq: 4, at: "2026-11-26T10:00:00Z", corrects: at, type: "plan", finish: "2026-12-31" },
+      { seq: 5, at: "2026-11-27T10:00:00Z", corrects: at, scope: "P1", type: "plan", finish: "2026-12-04" },
+    ]);
+    const lines = effectiveLines(store.metrics.lines(["a"]), "forecasts");
+    expect(lines.map((l) => [l.seq, l.data.at, l.data.scope, l.data.finish])).toEqual([
+      [1, at, "P1", "2026-12-04"],
+      [2, at, "P2", "2026-12-05"],
+      // No scope and two lines at that time: not clear which, so it stays its own line.
+      [4, "2026-11-26T10:00:00Z", undefined, "2026-12-31"],
+    ]);
+
+    const many = Array.from({ length: 25_000 }, (_, i) => ({ project: "b", seq: i + 1, data: { at, scope: `S${i}`, type: "plan", finish: "2026-12-01" } as Record<string, unknown> }));
+    const fixes = Array.from({ length: 25_000 }, (_, i) => ({ project: "b", seq: 25_001 + i, data: { at: "2026-11-02T00:00:00Z", corrects: at, scope: `S${i}`, type: "plan", finish: "2026-12-02" } as Record<string, unknown> }));
+    const t0 = Date.now();
+    const out = effectiveLines([...many, ...fixes], "forecasts");
+    expect(Date.now() - t0).toBeLessThan(1000);
+    expect(out).toHaveLength(25_000);
+    expect(out.every((l) => l.data.finish === "2026-12-02" && l.data.at === at)).toBe(true);
+  });
+
   it("AC-34: the whole table without a size", () => {
     store.metrics.push("l", "a", "tasks", [t("a", "M", "feature", 60), t("a", "S", "bug", 30), t("a", "s", "BUG", 20)]);
     expect(store.metrics.calibrationTable()).toEqual([

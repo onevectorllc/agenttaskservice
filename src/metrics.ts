@@ -375,7 +375,8 @@ type Keyed = { project: string; seq: number; data: Record<string, unknown> };
 /**
  * Apply corrections. A line with `corrects: X` replaces (not merges with) the line it corrects, keeping
  * that line's position: for tasks and phases X is the id; for forecasts X is the `at` of the corrected
- * line (and, when the correction names a scope, only lines with that scope). For tasks and phases a later
+ * line, which the replacement keeps. When several forecast lines share that `at`, the correction must
+ * name a scope; a correction that matches nothing clearly stays a line of its own. For tasks and phases a later
  * line for the same id also replaces the earlier one. Other forecast lines are all kept, even when they
  * share an `at` (a plan writes one line per scope).
  */
@@ -383,18 +384,29 @@ export function effectiveLines(lines: Keyed[], file: MetricFile = "tasks"): Keye
   const sorted = [...lines].sort((a, b) => (a.project < b.project ? -1 : a.project > b.project ? 1 : a.seq - b.seq));
   const out: (Keyed | undefined)[] = [];
   const byId = new Map<string, number>();
+  /** Forecast output indexes by project and `at`, so a correction finds its target in constant time. */
+  const byAt = new Map<string, number[]>();
   for (const l of sorted) {
     const corrects = typeof l.data.corrects === "string" ? l.data.corrects : undefined;
     if (file === "forecasts") {
+      const at = typeof l.data.at === "string" ? `${l.project}\u0000${l.data.at}` : undefined;
       if (corrects) {
-        const targets = out
-          .map((o, i) => (o && o.project === l.project && o.data.at === corrects && (l.data.scope === undefined || o.data.scope === l.data.scope) ? i : -1))
-          .filter((i) => i >= 0);
-        if (targets.length) {
+        const scope = l.data.scope;
+        const base = `${l.project}\u0000${corrects}`;
+        const targets = (scope === undefined ? byAt.get(base) : byAt.get(`${base}\u0000${String(scope)}`)) ?? [];
+        // Without a scope a correction is only clear when one line has that `at`; otherwise keep it as its own line.
+        if (targets.length === 1 || (targets.length > 1 && scope !== undefined)) {
+          const i = targets[targets.length - 1];
           const { corrects: _c, ...data } = l.data;
-          out[targets[0]] = { project: l.project, seq: out[targets[0]]!.seq, data: { at: corrects, ...data } };
-          for (const i of targets.slice(1)) out[i] = undefined;
+          out[i] = { project: l.project, seq: out[i]!.seq, data: { ...data, at: corrects } };
           continue;
+        }
+      }
+      if (at) {
+        for (const k of [at, `${at}\u0000${String(l.data.scope)}`]) {
+          const list = byAt.get(k);
+          if (list) list.push(out.length);
+          else byAt.set(k, [out.length]);
         }
       }
       out.push(l);
