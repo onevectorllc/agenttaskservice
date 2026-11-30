@@ -181,7 +181,7 @@ export async function syncMetrics(opts: SyncOptions, out: Out, env: Env = proces
       try {
         r = await postJson(conn, "/v1/metrics/push", { project, file: f, lines: batch });
       } catch (e) {
-        if (sent) writeSync(dir, project, acked);
+        if (sent) writeSync(dir, project, Object.fromEntries(METRIC_FILES.map((m) => [m, Math.min(acked[m], files[m].total)])) as MaxSeq);
         return failed(e, out, project, sent);
       }
       sent += r.stored;
@@ -191,6 +191,8 @@ export async function syncMetrics(opts: SyncOptions, out: Out, env: Env = proces
     }
   }
   if (opts.dryRun) return 0;
+  // Record only what this repo's files hold, even if the store has more (a rewritten file, or another clone).
+  for (const f of METRIC_FILES) acked[f] = Math.min(acked[f], files[f].total);
   const changed = writeSync(dir, project, acked);
   out(`metrics: ${project} synced, ${sent} new line(s) (tasks ${acked.tasks}, forecasts ${acked.forecasts}, phases ${acked.phases})${changed ? "; commit docs/metrics/sync.json" : ""}.`);
   return 0;
