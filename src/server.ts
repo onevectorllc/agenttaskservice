@@ -138,6 +138,15 @@ export function createHandler(store: Store, cfg: Pick<Config, "maxBodyBytes" | "
         return send(res, 200, store.metrics.status(url.searchParams.get("project") ?? ""));
       }
 
+      if (url.pathname === "/v1/metrics/calibration") {
+        if (req.method !== "GET") return send(res, 405, { error: "method_not_allowed" });
+        const q = url.searchParams;
+        const size = q.get("size") ?? undefined;
+        const exclude = q.get("exclude_project") ?? undefined;
+        if (!size) return send(res, 200, { table: store.metrics.calibrationTable({ exclude_project: exclude }) });
+        return send(res, 200, store.metrics.calibration({ size, kind: q.get("kind") ?? undefined, exclude_project: exclude }));
+      }
+
       if (url.pathname === "/mcp") {
         if (req.method !== "POST") {
           res.setHeader("allow", "POST");

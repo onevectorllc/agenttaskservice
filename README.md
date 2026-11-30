@@ -174,6 +174,7 @@ npx agenttaskservice project add project-b --name "Project B" --description "Bui
 | `list_projects` | Known projects and what they do |
 | `record_metrics` | Push lines of a project's delivery metrics files (see [Shared metrics](#shared-metrics)) |
 | `metrics_status` | The highest line number stored per metrics file for a project |
+| `metrics_calibration` | Cross-project median and P90 hours, count, bias and projects for a size and kind |
 
 Each tool takes `project`, the caller's project id (lowercase letters, digits,
 `.`, `_`, `-`). Claim, release, complete and reject require `version` from the
@@ -190,6 +191,7 @@ lease. The sending project can always cancel its own task.
 | `GET /v1/inbox?project=<id>` | Bearer token | Open tasks for a project, plus the project's sent tasks that finished since it last asked (each shown once). Meant for session-start hooks. |
 | `POST /v1/metrics/push` | Bearer token | Same as `record_metrics`: `{"project": "...", "file": "tasks", "lines": [...]}` |
 | `GET /v1/metrics/status?project=<id>` | Bearer token | Same as `metrics_status` |
+| `GET /v1/metrics/calibration?size=M&kind=feature[&exclude_project=<id>]` | Bearer token | Same as `metrics_calibration`; without `size`, the whole table |
 | `POST /v1/pair` | pairing code | Trade a one-time pairing code (`{"code": "...", "name": "..."}`) for a new token. Wrong codes are rate limited. |
 | `GET /health` | none | Liveness check |
 | `GET /.well-known/oauth-protected-resource`, `GET /.well-known/oauth-authorization-server` | none | OAuth metadata (only with `server.public_url`) |
@@ -224,6 +226,42 @@ that can be rebuilt from the repos at any time.
   already stored.
 - **Limits.** Up to 1,000 lines per push and 4 KB per line, within
   `server.max_body_bytes`.
+
+### Pushing from a project
+
+From anywhere inside the project's repo:
+
+```sh
+agenttaskservice metrics sync            # push the lines the store does not have yet
+agenttaskservice metrics sync --dry-run  # show what would be pushed
+```
+
+`sync` asks the server for the highest `seq` it has per file, sends every later
+line (line number = `seq`), strips fields that are not allowed before anything
+leaves the machine, and writes the acknowledged numbers to
+`docs/metrics/sync.json` (commit it). If the server is down it says so and exits
+with code 2; nothing is lost, the next sync sends the missing lines. Lines that
+are not JSON objects are skipped with a warning. The project id is
+`- metrics_project: <id>` in `docs/conventions.md`, else the repo's folder name;
+`--project` overrides both.
+
+### Calibration
+
+`metrics_calibration` (or `agenttaskservice metrics calibration --size M --kind feature`)
+answers "how long do tasks like this take elsewhere?" from finished tasks with a
+measured `active_min` (outcomes `abandoned`, `split`, `cancelled` and `rejected`
+don't count; a line with `corrects` replaces the line it corrects):
+
+- `median_h` and `p90_h`: median and 90th percentile of active time, in hours
+  (linear interpolation between ranks)
+- `n` and `projects`: how many tasks and projects that is
+- `bias`: median of actual / ETA over the group's last 10 tasks; `overall_bias`
+  the same over the last 10 tasks of any size
+- `matched_on`: `size+kind`, or `size` when fewer than 3 tasks share the kind
+- `eta_basis`: ready to record, e.g. `cross-project median of 6 M feature`
+- `by_project`: the same numbers per project
+
+Pass `exclude_project` with your own id so your history isn't counted twice.
 
 Server commands: `metrics list`, `metrics opt-in <project> --titles on|off`,
 `metrics reset <project>` (forget a project's lines so its next push sends the
@@ -399,6 +437,8 @@ agenttaskservice work --inbox P [--prompt-file F] [--dir D] [--dry-run]
 agenttaskservice task create --to P --title T [--body B|-] [--priority 1|2|3]
 agenttaskservice task list [--sent] | show <id> | claim <id> | note <id> <text>
 agenttaskservice task complete <id> --result R | reject <id> --reason R
+agenttaskservice metrics sync [--dir D] [--project P] [--dry-run] | metrics status [--project P]
+agenttaskservice metrics calibration --size S [--kind K] [--exclude-project P]
 ```
 
 Task commands accept `--project P`. Without `--version`, complete, reject and claim

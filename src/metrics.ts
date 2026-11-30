@@ -280,6 +280,16 @@ export class Metrics {
     return this.db.prepare("DELETE FROM metrics_lines WHERE project = ?").run(project).changes;
   }
 
+  calibration(q: CalibrationQuery): Calibration {
+    if (typeof q.size !== "string" || !TOKEN.test(q.size)) throw new TaskError("invalid", "size is required (for example S, M or L)");
+    if (q.kind !== undefined && (typeof q.kind !== "string" || !TOKEN.test(q.kind))) throw new TaskError("invalid", "kind must be a short word such as feature or bug");
+    return calibrate(this.lines(q.projects), q);
+  }
+
+  calibrationTable(opts: { exclude_project?: string; projects?: string[] } = {}) {
+    return calibrationTable(this.lines(opts.projects), opts);
+  }
+
   /** Every stored line, optionally for some projects only, in (project, file, seq) order. */
   lines(projects?: string[]): MetricLine[] {
     const rows = (
@@ -291,4 +301,179 @@ export class Metrics {
     ) as { project: string; file: MetricFile; seq: number; data: string }[];
     return rows.map((r) => ({ project: r.project, file: r.file, seq: r.seq, data: JSON.parse(r.data) as Record<string, unknown> }));
   }
+}
+
+// ---- calibration ----
+
+/** A task line after corrections, with the project it came from. */
+export interface TaskFact {
+  project: string;
+  seq: number;
+  id?: string;
+  phase?: string;
+  size?: string;
+  kind?: string;
+  eta_h?: number;
+  p90_h?: number;
+  started?: string;
+  ended?: string;
+  blocked_min?: number;
+  active_min?: number;
+  rework?: number;
+  outcome?: string;
+  bias?: number;
+  confidence?: string;
+  tokens?: number;
+  title?: string;
+}
+
+/** Outcomes that mean the work was not finished; their times say nothing about estimates. */
+const UNFINISHED = new Set(["abandoned", "split", "cancelled", "rejected"]);
+
+/**
+ * Apply corrections: a line with `corrects: X` replaces the line for task X, and a later line for the same
+ * task id replaces an earlier one. The result keeps the order of the first appearance.
+ */
+export function effectiveLines(lines: { project: string; seq: number; data: Record<string, unknown> }[]): { project: string; seq: number; data: Record<string, unknown> }[] {
+  const byKey = new Map<string, { project: string; seq: number; data: Record<string, unknown> }>();
+  const loose: { project: string; seq: number; data: Record<string, unknown> }[] = [];
+  for (const l of [...lines].sort((a, b) => (a.project < b.project ? -1 : a.project > b.project ? 1 : a.seq - b.seq))) {
+    const key = (l.data.corrects ?? l.data.id ?? l.data.at) as string | undefined;
+    if (!key) {
+      loose.push(l);
+      continue;
+    }
+    const k = `${l.project}\u0000${key}`;
+    const prev = byKey.get(k);
+    // A correction keeps the original's position and id.
+    byKey.set(k, prev ? { project: l.project, seq: prev.seq, data: { ...prev.data, ...l.data, id: prev.data.id ?? l.data.id } } : l);
+  }
+  return [...byKey.values(), ...loose].sort((a, b) => (a.project < b.project ? -1 : a.project > b.project ? 1 : a.seq - b.seq));
+}
+
+export function taskFacts(lines: MetricLine[]): TaskFact[] {
+  return effectiveLines(lines.filter((l) => l.file === "tasks")).map((l) => ({ project: l.project, seq: l.seq, ...(l.data as Omit<TaskFact, "project" | "seq">) }));
+}
+
+/** Finished with a measured active time: the tasks estimates learn from. */
+export function finished(t: TaskFact): t is TaskFact & { active_min: number } {
+  return typeof t.active_min === "number" && t.active_min >= 0 && !(t.outcome && UNFINISHED.has(t.outcome.toLowerCase()));
+}
+
+/** Percentile by linear interpolation between closest ranks (p in 0..1). */
+export function percentile(values: number[], p: number): number | null {
+  if (!values.length) return null;
+  const s = [...values].sort((a, b) => a - b);
+  const pos = (s.length - 1) * p;
+  const lo = Math.floor(pos);
+  const hi = Math.ceil(pos);
+  return s[lo] + (s[hi] - s[lo]) * (pos - lo);
+}
+
+export const median = (values: number[]) => percentile(values, 0.5);
+
+const round = (v: number | null, d = 2) => (v === null ? null : Math.round(v * 10 ** d) / 10 ** d);
+
+/** Ratio actual / ETA for one task, or null when either is missing. */
+export function ratio(t: TaskFact): number | null {
+  return typeof t.active_min === "number" && typeof t.eta_h === "number" && t.eta_h > 0 ? t.active_min / (t.eta_h * 60) : null;
+}
+
+/** Median of actual / ETA over the last `window` finished tasks (by end time). */
+export function bias(tasks: TaskFact[], window = 10): { bias: number | null; n: number } {
+  const rated = tasks
+    .filter(finished)
+    .filter((t) => ratio(t) !== null)
+    .sort((a, b) => ((a.ended ?? "") < (b.ended ?? "") ? -1 : (a.ended ?? "") > (b.ended ?? "") ? 1 : 0))
+    .slice(-window);
+  return { bias: round(median(rated.map((t) => ratio(t)!))), n: rated.length };
+}
+
+export interface CalibrationGroup {
+  median_h: number | null;
+  p90_h: number | null;
+  n: number;
+  /** Median actual / ETA of the group's last 10 finished tasks. */
+  bias: number | null;
+  /** Projects with at least one task in the group. */
+  projects: number;
+}
+
+export interface Calibration extends CalibrationGroup {
+  size: string;
+  kind: string | null;
+  /** What the numbers were matched on: size and kind, or size alone when fewer than 3 tasks share the kind. */
+  matched_on: "size+kind" | "size" | "none";
+  /** Median actual / ETA of the last 10 finished tasks of any size, across the projects counted. */
+  overall_bias: number | null;
+  /** Ready to record as the task's eta_basis. */
+  eta_basis: string;
+  by_project: ({ project: string } & Omit<CalibrationGroup, "projects">)[];
+}
+
+const MIN_SIMILAR = 3;
+
+function group(tasks: (TaskFact & { active_min: number })[]): CalibrationGroup {
+  const minutes = tasks.map((t) => t.active_min);
+  return {
+    median_h: round(median(minutes) === null ? null : median(minutes)! / 60),
+    p90_h: round(percentile(minutes, 0.9) === null ? null : percentile(minutes, 0.9)! / 60),
+    n: tasks.length,
+    bias: bias(tasks).bias,
+    projects: new Set(tasks.map((t) => t.project)).size,
+  };
+}
+
+const same = (a: string | undefined, b: string) => typeof a === "string" && a.toLowerCase() === b.toLowerCase();
+
+export interface CalibrationQuery {
+  size: string;
+  kind?: string;
+  /** Leave one project out, usually the asker, so its own history is not counted twice. */
+  exclude_project?: string;
+  /** Only these projects (default: all). */
+  projects?: string[];
+}
+
+/** Cross-project ETA and P90 for a size and kind, per the estimating rules: same size and kind, else same size. */
+export function calibrate(lines: MetricLine[], q: CalibrationQuery): Calibration {
+  const all = taskFacts(lines).filter((t) => t.project !== q.exclude_project && (!q.projects?.length || q.projects.includes(t.project)));
+  const done = all.filter(finished);
+  const bySize = done.filter((t) => same(t.size, q.size));
+  const byKind = q.kind ? bySize.filter((t) => same(t.kind, q.kind!)) : bySize;
+  let matched: Calibration["matched_on"] = q.kind ? "size+kind" : "size";
+  let chosen = byKind;
+  if (q.kind && byKind.length < MIN_SIMILAR && bySize.length > byKind.length) {
+    matched = "size";
+    chosen = bySize;
+  }
+  if (!chosen.length) matched = "none";
+  const g = group(chosen);
+  const perProject = [...new Set(chosen.map((t) => t.project))].sort().map((project) => {
+    const { projects: _p, ...rest } = group(chosen.filter((t) => t.project === project));
+    return { project, ...rest };
+  });
+  const what = matched === "size+kind" ? `${q.size} ${q.kind}` : `${q.size} tasks`;
+  const overall = bias(done).bias;
+  const basis =
+    matched === "none"
+      ? "starting guess (no cross-project history for this size)"
+      : `cross-project median of ${g.n} ${what}${g.n < MIN_SIMILAR ? " (low confidence)" : ""}`;
+  return { size: q.size, kind: q.kind ?? null, matched_on: matched, ...g, overall_bias: overall, eta_basis: basis, by_project: perProject };
+}
+
+/** Every size and kind seen, with its numbers: the calibration table across projects. */
+export function calibrationTable(lines: MetricLine[], opts: { exclude_project?: string; projects?: string[] } = {}): ({ size: string; kind: string } & CalibrationGroup)[] {
+  const done = taskFacts(lines)
+    .filter((t) => t.project !== opts.exclude_project && (!opts.projects?.length || opts.projects.includes(t.project)))
+    .filter(finished);
+  const keys = new Map<string, { size: string; kind: string }>();
+  for (const t of done) {
+    const size = (t.size ?? "unknown").toUpperCase();
+    const kind = (t.kind ?? "unknown").toLowerCase();
+    keys.set(`${size}\u0000${kind}`, { size, kind });
+  }
+  return [...keys.values()]
+    .sort((a, b) => (a.size + a.kind < b.size + b.kind ? -1 : 1))
+    .map((k) => ({ ...k, ...group(done.filter((t) => (t.size ?? "unknown").toUpperCase() === k.size && (t.kind ?? "unknown").toLowerCase() === k.kind)) }));
 }

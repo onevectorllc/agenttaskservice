@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { CLIENT_USAGE, runClient } from "./client/commands.js";
 import { runInit } from "./client/init.js";
+import { runMetrics } from "./client/metrics.js";
 import { isLoopback, isPrivateAddress, loadConfig } from "./config.js";
 import { openDb } from "./db.js";
 import { startServer, startUi } from "./server.js";
@@ -39,6 +40,12 @@ const SERVER_COMMANDS = new Set(["serve", "token", "project", "metrics"]);
 export async function main(argv: string[], out: (s: string) => void = console.log): Promise<number> {
   const cmd = argv.find((a) => !a.startsWith("-"));
   if (cmd === "init") return runInit(argv.slice(argv.indexOf("init") + 1), out);
+  if (cmd === "metrics") {
+    // sync, status and calibration talk to a server; list, opt-in and reset run on it.
+    const rest = argv.slice(argv.indexOf("metrics") + 1);
+    const sub = rest.find((a) => !a.startsWith("-"));
+    if (sub === "sync" || sub === "status" || sub === "calibration") return runMetrics(rest, out);
+  }
   if (cmd && !SERVER_COMMANDS.has(cmd)) {
     const code = await runClient(argv, out);
     if (code !== undefined) return code;

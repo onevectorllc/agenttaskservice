@@ -167,5 +167,25 @@ export function createMcpServer(store: Store, actor: string): McpServer {
     wrap((a) => store.metrics.status(a.project)),
   );
 
+  server.registerTool(
+    "metrics_calibration",
+    {
+      description:
+        "Cross-project estimating data from finished tasks: median and P90 hours, count, bias (actual / ETA) and projects, for a size and kind " +
+        "(falls back to size alone when fewer than 3 tasks share the kind). Use it when your project has fewer than 3 similar finished tasks, " +
+        "and record eta_basis as returned. Without size, returns the whole size-and-kind table.",
+      inputSchema: {
+        size: z.string().max(16).optional().describe("Task size, e.g. S, M or L"),
+        kind: z.string().max(32).optional().describe("feature, bug, CR, refactor, docs, test or ops"),
+        exclude_project: z.string().max(64).optional().describe("Leave this project out (usually your own)"),
+      },
+    },
+    wrap((a) =>
+      a.size
+        ? store.metrics.calibration({ size: a.size, kind: a.kind, exclude_project: a.exclude_project })
+        : { table: store.metrics.calibrationTable({ exclude_project: a.exclude_project }) },
+    ),
+  );
+
   return server;
 }

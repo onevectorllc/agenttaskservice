@@ -8,6 +8,7 @@ import { loadClientConfig } from "./config.js";
 import { connect } from "./conn.js";
 import { detectProject } from "./project.js";
 import { readToken } from "./token.js";
+import { METRICS_USAGE } from "./metrics.js";
 import { runWork } from "./work.js";
 
 type Out = (s: string) => void;
@@ -25,6 +26,7 @@ export const CLIENT_USAGE = `Client commands:
   task reject <id> --reason R [--version N]
   work --inbox P [--prompt-file F] [--dir D] [--dry-run]
                                 Handle an inbox headless with \`claude -p\` (run by the schedule)
+${METRICS_USAGE}
   flush                         Send queued changes now
   whoami                        Show the server, project id and queue length
   (all task commands accept --project P; otherwise it is detected from the folder)

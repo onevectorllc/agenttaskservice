@@ -111,6 +111,7 @@ describe("AC-6: MCP tools end to end", () => {
       "list_my_tasks",
       "list_projects",
       "list_sent_tasks",
+      "metrics_calibration",
       "metrics_status",
       "record_metrics",
       "reject_task",
