@@ -112,6 +112,47 @@ describe("AC-31: numbers, not content", () => {
     expect(r.dropped_fields).toEqual(["active_min", "eta_h", "id", "kind", "rework", "started"]);
   });
 
+  it("AC-31 (review B4): names, paths and sentences don't fit in id, kind, outcome or other short fields", () => {
+    const r = store.metrics.push("laptop", "proj-a", "tasks", [
+      task(1, { id: "src/auth/login.ts", phase: "P1+bob", kind: "fix-acme-corp-payroll-leak", outcome: "called+bob.smith", confidence: "sure", size: "huge" }),
+    ]);
+    expect(r.dropped_fields).toEqual(["confidence", "id", "kind", "outcome", "phase", "size"]);
+    const p = store.metrics.push("laptop", "proj-a", "phases", [{ seq: 1, id: "P1", tasks: ["T1", "docs/secret-plan.md"] }]);
+    expect(p.dropped_fields).toEqual(["tasks"]);
+    const f = store.metrics.push("laptop", "proj-a", "forecasts", [{ seq: 1, at: "2026-11-01T10:00:00Z", scope: "a/b", type: "guess" }]);
+    expect(f.dropped_fields).toEqual(["scope", "type"]);
+  });
+
+  it("AC-31: fixed vocabularies are matched without case and stored in one spelling", () => {
+    store.metrics.push("laptop", "proj-a", "tasks", [task(1, { size: "m", kind: "cr", outcome: "Done", confidence: "HIGH" })]);
+    expect(store.metrics.lines(["proj-a"])[0].data).toMatchObject({ size: "M", kind: "CR", outcome: "done", confidence: "high" });
+  });
+
+  it("AC-31 (review B2): times must be real dates, with a zone when they have a time of day; numbers can't be negative", () => {
+    const r = store.metrics.push("laptop", "proj-a", "tasks", [
+      task(1, { started: "2026-13-45T10:00Z", ended: "2026-02-30", eta_h: -1, blocked_min: -5, tokens: -1 }),
+      task(2, { started: "2026-11-01T10:00", ended: "2026-11-01T25:00:00Z" }),
+      task(3, { started: "2026-11-01", ended: "2026-11-01T10:00:00+02:00" }),
+    ]);
+    expect(r.dropped_fields).toEqual(["blocked_min", "ended", "eta_h", "started", "tokens"]);
+    const lines = store.metrics.lines(["proj-a"]);
+    expect(lines[0].data.started).toBeUndefined();
+    expect(lines[1].data.started).toBeUndefined();
+    expect(lines[2].data).toMatchObject({ started: "2026-11-01", ended: "2026-11-01T10:00:00+02:00" });
+  });
+
+  it("AC-31 (review B3): a project's file holds a bounded number of lines", async () => {
+    const { MAX_LINES_PER_FILE } = await import("../src/metrics.js");
+    const db = (store as unknown as { metrics: { db: import("better-sqlite3").Database } }).metrics.db;
+    const ins = db.prepare("INSERT INTO metrics_lines (project, file, seq, data, received_at, pushed_by) VALUES ('proj-a', 'tasks', ?, '{}', 'x', 'x')");
+    db.transaction(() => {
+      for (let i = 1; i < MAX_LINES_PER_FILE; i++) ins.run(i);
+    })();
+    const r = store.metrics.push("laptop", "proj-a", "tasks", [task(MAX_LINES_PER_FILE), task(MAX_LINES_PER_FILE + 1)]);
+    expect(r.stored).toBe(1);
+    expect(r.rejected[0].reason).toMatch(/at most/);
+  });
+
   it("AC-31: forecasts keep reason, and phases keep text, only for an opted-in project", () => {
     const fc = { seq: 1, at: "2026-11-01T10:00:00Z", scope: "P1", type: "warning", eta_h: 3, p90_h: 6, finish: "2026-11-02", finish_p90: "2026-11-03", reason: "vendor late" };
     expect(store.metrics.push("l", "proj-a", "forecasts", [fc]).dropped_fields).toEqual(["reason"]);
