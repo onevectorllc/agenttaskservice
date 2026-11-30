@@ -118,6 +118,17 @@ describe("AC-37/38: the cross-project report", () => {
     expect(r.tiles).toMatchObject({ forecast_finish: "2026-12-05", forecast_finish_p90: "2026-12-07", expected_finish: "2026-12-02", warnings: 1 });
   });
 
+  it("review round 2 note 3: project-wide forecast lines win over phase lines", () => {
+    const s = new Store(openDb(":memory:"));
+    s.metrics.push("t", "p", "tasks", [{ seq: 1, id: "T1", eta_h: 1, active_min: 60, ended: "2026-12-01T12:00:00Z", outcome: "done" }]);
+    s.metrics.push("t", "p", "forecasts", [
+      { seq: 1, at: "2026-12-01T09:00:00Z", scope: "P1", type: "plan", finish: "2026-12-02" },
+      { seq: 2, at: "2026-12-01T09:00:00Z", scope: "p", type: "plan", finish: "2026-12-20" },
+      { seq: 3, at: "2026-12-05T09:00:00Z", scope: "P2", type: "reforecast", finish: "2026-12-08" },
+    ]);
+    expect(buildReport(s.metrics.lines(), { projects: ["p"] }).tiles).toMatchObject({ forecast_finish: "2026-12-20", expected_finish: "2026-12-20" });
+  });
+
   it("review minor 2: a task is never both within ETA and over P90", () => {
     const s = new Store(openDb(":memory:"));
     s.metrics.push("t", "p", "tasks", [{ seq: 1, id: "T1", eta_h: 2, p90_h: 2, active_min: 120.2, ended: "2026-12-01T12:00:00Z", outcome: "done" }]);

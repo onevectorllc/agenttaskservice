@@ -200,7 +200,10 @@ export function buildReport(all: MetricLine[], q: ReportQuery = {}): Report {
   let expected: string | null = null;
   if (projects.length === 1) {
     // The latest plan or re-forecast sets the finish; a warning only when nothing else has one.
-    const withFinish = forecasts.filter((f) => typeof f.finish === "string");
+    // Project-wide lines (no scope, "project", or the project id) win over phase or task lines.
+    const dated = forecasts.filter((f) => typeof f.finish === "string");
+    const projectWide = dated.filter((f) => f.scope === undefined || f.scope === "project" || f.scope === projects[0]);
+    const withFinish = projectWide.length ? projectWide : dated;
     const latest = withFinish.filter((f) => f.type !== "warning").at(-1) ?? withFinish.at(-1);
     finish = latest?.finish ?? null;
     finishP90 = latest?.finish_p90 ?? null;
