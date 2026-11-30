@@ -23,13 +23,17 @@ Server commands:
   token revoke <name>           Revoke a token
   project add <id> [--name N] [--description D] [--alias A ...]
   project list                  List projects
+  metrics list                  Projects with shared metrics: lines stored, last push
+  metrics opt-in <project> --titles on|off
+                                Keep titles, notes and reasons for this project (off by default)
+  metrics reset <project>       Forget a project's metrics so it can push its history again
 
 Options:
   --config <path>               Config file (default: $XDG_CONFIG_HOME/agenttaskservice/server.toml)
 
 ${CLIENT_USAGE}`;
 
-const SERVER_COMMANDS = new Set(["serve", "token", "project"]);
+const SERVER_COMMANDS = new Set(["serve", "token", "project", "metrics"]);
 
 /** Entry point for every command. Client commands are async; server ones are not. */
 export async function main(argv: string[], out: (s: string) => void = console.log): Promise<number> {
@@ -58,6 +62,7 @@ export function run(argv: string[], out: (s: string) => void = console.log, hook
       name: { type: "string" },
       description: { type: "string" },
       alias: { type: "string", multiple: true },
+      titles: { type: "string" },
       help: { type: "boolean", short: "h" },
     },
   });
@@ -141,6 +146,21 @@ export function run(argv: string[], out: (s: string) => void = console.log, hook
     }
     if (cmd === "project" && sub === "list") {
       for (const p of store.listProjects()) out(`${p.id}\t${p.name}\t${p.description}`);
+      return 0;
+    }
+    if (cmd === "metrics" && sub === "list") {
+      for (const p of store.metrics.listProjects()) {
+        out(`${p.project}\t${p.lines} lines\tlast push ${p.last_push}\ttitles ${store.metrics.sendTitles(p.project) ? "on" : "off"}`);
+      }
+      return 0;
+    }
+    if (cmd === "metrics" && sub === "opt-in" && arg && (values.titles === "on" || values.titles === "off")) {
+      const { stripped } = store.metrics.setSendTitles(arg, values.titles === "on");
+      out(`${arg}: titles, notes and reasons ${values.titles === "on" ? "kept from now on" : `dropped from now on (removed from ${stripped} stored lines)`}`);
+      return 0;
+    }
+    if (cmd === "metrics" && sub === "reset" && arg) {
+      out(`${arg}: removed ${store.metrics.reset(arg)} metrics lines. The project's next sync pushes its whole history.`);
       return 0;
     }
     out(USAGE);

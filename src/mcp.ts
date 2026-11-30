@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
+import { MAX_LINES_PER_PUSH, METRIC_FILES } from "./metrics.js";
 import { Store, TaskError, type Status } from "./store.js";
 
 const STATUSES = ["open", "claimed", "done", "rejected", "cancelled"] as const;
@@ -133,6 +134,37 @@ export function createMcpServer(store: Store, actor: string): McpServer {
     "list_projects",
     { description: "Projects that can receive tasks, with one-line descriptions.", inputSchema: {} },
     wrap(() => ({ projects: store.listProjects() })),
+  );
+
+  // ---- shared delivery metrics ----
+
+  server.registerTool(
+    "record_metrics",
+    {
+      description:
+        "Push lines of your project's docs/metrics files (tasks, forecasts or phases) to the shared store. " +
+        "Each line carries seq, its line number in its file. Resending a seq the store has is ignored, so retries are safe. " +
+        "Only numbers, ids, sizes, kinds and times are kept; titles, notes and reasons only if the server owner opted the project in. " +
+        "Returns the highest seq stored per file: record it in docs/metrics/sync.json.",
+      inputSchema: {
+        project,
+        file: z.enum(METRIC_FILES).describe("Which metrics file the lines come from"),
+        lines: z
+          .array(z.record(z.string(), z.unknown()))
+          .max(MAX_LINES_PER_PUSH)
+          .describe("The lines, each a JSON object from the file plus seq (1 = first line)"),
+      },
+    },
+    wrap((a) => store.metrics.push(actor, a.project, a.file, a.lines)),
+  );
+
+  server.registerTool(
+    "metrics_status",
+    {
+      description: "The highest seq the shared store has per metrics file for your project. Push every line after it.",
+      inputSchema: { project },
+    },
+    wrap((a) => store.metrics.status(a.project)),
   );
 
   return server;

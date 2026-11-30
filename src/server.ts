@@ -116,6 +116,28 @@ export function createHandler(store: Store, cfg: Pick<Config, "maxBodyBytes" | "
         return send(res, 200, { project, tasks, completed });
       }
 
+      if (url.pathname === "/v1/metrics/push") {
+        if (req.method !== "POST") return send(res, 405, { error: "method_not_allowed" });
+        let body: { project?: unknown; file?: unknown; lines?: unknown };
+        try {
+          body = JSON.parse(await readBody(req, cfg.maxBodyBytes));
+        } catch (e) {
+          if (e instanceof BodyTooLarge) {
+            res.setHeader("connection", "close");
+            res.on("finish", () => req.destroy());
+            return send(res, 413, { error: "too_large", message: "Send fewer lines per push" });
+          }
+          return send(res, 400, { error: "invalid", message: 'Send JSON: {"project": "...", "file": "tasks", "lines": [...]}' });
+        }
+        if (typeof body !== "object" || body === null) return send(res, 400, { error: "invalid", message: "Send a JSON object" });
+        return send(res, 200, store.metrics.push(actor, body.project as string, body.file as string, body.lines));
+      }
+
+      if (url.pathname === "/v1/metrics/status") {
+        if (req.method !== "GET") return send(res, 405, { error: "method_not_allowed" });
+        return send(res, 200, store.metrics.status(url.searchParams.get("project") ?? ""));
+      }
+
       if (url.pathname === "/mcp") {
         if (req.method !== "POST") {
           res.setHeader("allow", "POST");

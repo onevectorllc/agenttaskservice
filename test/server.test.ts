@@ -99,7 +99,7 @@ describe("AC-5: auth", () => {
 });
 
 describe("AC-6: MCP tools end to end", () => {
-  it("AC-6: lists all ten tools", async () => {
+  it("AC-6: lists all tools (ten task tools plus the metrics tools)", async () => {
     const c = await connect(laptop);
     const names = (await c.listTools()).tools.map((t) => t.name).sort();
     expect(names).toEqual([
@@ -111,6 +111,8 @@ describe("AC-6: MCP tools end to end", () => {
       "list_my_tasks",
       "list_projects",
       "list_sent_tasks",
+      "metrics_status",
+      "record_metrics",
       "reject_task",
       "release_task",
     ]);

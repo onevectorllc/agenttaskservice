@@ -172,6 +172,8 @@ npx agenttaskservice project add project-b --name "Project B" --description "Bui
 | `complete_task` | Mark done with a result |
 | `reject_task` | Receiver hands a task back; sender cancels its own |
 | `list_projects` | Known projects and what they do |
+| `record_metrics` | Push lines of a project's delivery metrics files (see [Shared metrics](#shared-metrics)) |
+| `metrics_status` | The highest line number stored per metrics file for a project |
 
 Each tool takes `project`, the caller's project id (lowercase letters, digits,
 `.`, `_`, `-`). Claim, release, complete and reject require `version` from the
@@ -186,10 +188,46 @@ lease. The sending project can always cancel its own task.
 | --- | --- | --- |
 | `POST /mcp` | Bearer token | MCP, stateless Streamable HTTP |
 | `GET /v1/inbox?project=<id>` | Bearer token | Open tasks for a project, plus the project's sent tasks that finished since it last asked (each shown once). Meant for session-start hooks. |
+| `POST /v1/metrics/push` | Bearer token | Same as `record_metrics`: `{"project": "...", "file": "tasks", "lines": [...]}` |
+| `GET /v1/metrics/status?project=<id>` | Bearer token | Same as `metrics_status` |
 | `POST /v1/pair` | pairing code | Trade a one-time pairing code (`{"code": "...", "name": "..."}`) for a new token. Wrong codes are rate limited. |
 | `GET /health` | none | Liveness check |
 | `GET /.well-known/oauth-protected-resource`, `GET /.well-known/oauth-authorization-server` | none | OAuth metadata (only with `server.public_url`) |
 | `POST /oauth/register`, `GET/POST /oauth/authorize`, `POST /oauth/token`, `POST /oauth/revoke` | see [Claude app connector](#claude-app-connector) | OAuth 2.1 for MCP clients |
+
+## Shared metrics
+
+Projects that log delivery metrics (one JSON line per finished task, forecast
+and phase, in `docs/metrics/tasks.jsonl`, `forecasts.jsonl` and `phases.jsonl`)
+can push those lines here, so estimates and reports can use every project's
+history. Each project's repo stays the source of truth; the server keeps a copy
+that can be rebuilt from the repos at any time.
+
+- **Idempotent.** Every line carries `seq`, its line number in its file. The
+  server stores each `(project, file, seq)` once and never changes it: resending
+  is safe, and a resend with different content is reported as a conflict (log a
+  correction line with `"corrects": "<id>"` instead of editing a past line).
+  Each push returns the highest `seq` stored per file.
+- **Numbers, not content.** Only these fields are kept; anything else is dropped
+  and named in the reply:
+  - tasks: `id`, `phase`, `size`, `kind`, `eta_h`, `p90_h`, `started`, `ended`,
+    `blocked_min`, `active_min`, `rework`, `outcome`, `bias`, `confidence`, `tokens`
+  - forecasts: `at`, `scope`, `type`, `eta_h`, `p90_h`, `finish`, `finish_p90`
+  - phases: `id`, `planned_h`, `actual_h`, `tasks`, `over_p90`, `blocked_min`,
+    `rework`, `tokens`, `bias_after`, `planned_finish`, `actual_finish`
+  - any file: `corrects`
+
+  Values are checked too: ids, sizes and kinds must be short tokens (no spaces),
+  times ISO 8601, numbers finite. Titles, notes and reasons (`title`, `note`,
+  `reason`) are kept only for a project the server owner opts in with
+  `metrics opt-in <project> --titles on`; turning it off also removes text
+  already stored.
+- **Limits.** Up to 1,000 lines per push and 4 KB per line, within
+  `server.max_body_bytes`.
+
+Server commands: `metrics list`, `metrics opt-in <project> --titles on|off`,
+`metrics reset <project>` (forget a project's lines so its next push sends the
+whole history again).
 
 ## Configuration
 
@@ -352,6 +390,7 @@ agenttaskservice serve
 agenttaskservice token add <name> | token pair [--name N] | token list | token revoke <name>
 agenttaskservice project add <id> [--name N] [--description D] [--alias A ...]
 agenttaskservice project list
+agenttaskservice metrics list | metrics opt-in <project> --titles on|off | metrics reset <project>
 
 agenttaskservice init [--url U] [--pair CODE [--name N]] [--workspace-root D] [--watch P]... [--rule] [--insecure] [--yes] [--dry-run]
                       [--work P [--every MIN] [--work-dir D] [--work-prompt F]]

@@ -127,6 +127,23 @@ const MIGRATIONS: string[] = [
   );
   CREATE INDEX oauth_tokens_grant ON oauth_tokens (grant_id);
   `,
+  // 4: shared delivery metrics. One row per line of a project's metrics file; (project, file, seq) makes pushes idempotent.
+  `
+  CREATE TABLE metrics_lines (
+    project     TEXT NOT NULL,
+    file        TEXT NOT NULL CHECK (file IN ('tasks', 'forecasts', 'phases')),
+    seq         INTEGER NOT NULL CHECK (seq >= 1),
+    data        TEXT NOT NULL,
+    received_at TEXT NOT NULL,
+    pushed_by   TEXT NOT NULL,
+    PRIMARY KEY (project, file, seq)
+  );
+
+  CREATE TABLE metrics_projects (
+    project     TEXT PRIMARY KEY,
+    send_titles INTEGER NOT NULL DEFAULT 0 CHECK (send_titles IN (0, 1))
+  );
+  `,
 ];
 
 /** Open (and create or migrate) the database. Use ":memory:" in tests. */

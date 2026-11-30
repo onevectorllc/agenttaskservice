@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import type { DB } from "./db.js";
+import { Metrics } from "./metrics.js";
 
 export type Status = "open" | "claimed" | "done" | "rejected" | "cancelled";
 
@@ -63,6 +64,8 @@ export interface StoreOptions {
 export class Store {
   private leaseMs: number;
   private now: () => Date;
+  /** Shared delivery metrics (same database). */
+  readonly metrics: Metrics;
 
   constructor(
     private db: DB,
@@ -70,6 +73,7 @@ export class Store {
   ) {
     this.leaseMs = opts.leaseMs ?? 4 * 60 * 60 * 1000;
     this.now = opts.now ?? (() => new Date());
+    this.metrics = new Metrics(db, { now: this.now });
   }
 
   private iso(offsetMs = 0): string {
