@@ -175,6 +175,7 @@ npx agenttaskservice project add project-b --name "Project B" --description "Bui
 | `record_metrics` | Push lines of a project's delivery metrics files (see [Shared metrics](#shared-metrics)) |
 | `metrics_status` | The highest line number stored per metrics file for a project |
 | `metrics_calibration` | Cross-project median and P90 hours, count, bias and projects for a size and kind |
+| `metrics_report` | The cross-project report as markdown tables (`projects`, `since`, `until`) |
 
 Each tool takes `project`, the caller's project id (lowercase letters, digits,
 `.`, `_`, `-`). Claim, release, complete and reject require `version` from the
@@ -262,6 +263,26 @@ don't count; a line with `corrects` replaces the line it corrects):
 - `by_project`: the same numbers per project
 
 Pass `exclude_project` with your own id so your history isn't counted twice.
+
+### Report
+
+The web UI has a **Metrics** page (`/ui/metrics`, LAN only like the rest of the
+UI): summary tiles, a per-project comparison (tasks, planned vs actual hours,
+share within ETA and within P90, bias), and six charts drawn on the server as
+inline SVG, with no script:
+
+1. ETA vs actual per task, colored by size, with the P90 marked and tasks over
+   P90 flagged
+2. Estimate accuracy over time: actual / ETA per task, the rolling median of the
+   last 10, and the 0.8 to 1.2 band
+3. Planned vs actual hours by phase (from phase lines, else summed from tasks)
+4. Burn-up for one chosen project, with the latest forecast and P90 finish
+5. Where time went: active vs blocked time per phase, and rework
+6. Tokens per phase, only when measured
+
+Filter by project and by date (since, until). Each chart has its numbers in a
+table under it. `metrics_report` returns the same numbers as markdown, for
+sessions that can't reach the LAN.
 
 Server commands: `metrics list`, `metrics opt-in <project> --titles on|off`,
 `metrics reset <project>` (forget a project's lines so its next push sends the

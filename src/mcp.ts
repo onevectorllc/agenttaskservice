@@ -3,6 +3,7 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { MAX_LINES_PER_PUSH, METRIC_FILES } from "./metrics.js";
+import { buildReport, reportMarkdown } from "./report.js";
 import { Store, TaskError, type Status } from "./store.js";
 
 const STATUSES = ["open", "claimed", "done", "rejected", "cancelled"] as const;
@@ -185,6 +186,30 @@ export function createMcpServer(store: Store, actor: string): McpServer {
         ? store.metrics.calibration({ size: a.size, kind: a.kind, exclude_project: a.exclude_project })
         : { table: store.metrics.calibrationTable({ exclude_project: a.exclude_project }) },
     ),
+  );
+
+  server.registerTool(
+    "metrics_report",
+    {
+      description:
+        "Cross-project delivery report as markdown tables: summary, per-project comparison, ETA vs actual per task, accuracy over time, " +
+        "planned vs actual by phase, burn-up (one project), where time went, tokens, warnings. The LAN web UI shows the same with charts.",
+      inputSchema: {
+        projects: z.array(z.string().max(64)).max(100).optional().describe("Project ids (default: all)"),
+        since: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().describe("YYYY-MM-DD, inclusive"),
+        until: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().describe("YYYY-MM-DD, inclusive"),
+      },
+    },
+    async (a) => {
+      try {
+        const q = { projects: a.projects, since: a.since, until: a.until };
+        const lines = store.metrics.lines(a.projects);
+        return { content: [{ type: "text" as const, text: reportMarkdown(buildReport(lines, q)) }] };
+      } catch (e) {
+        console.error("tool failed:", e instanceof Error ? e.message : e);
+        return { content: [{ type: "text" as const, text: JSON.stringify({ error: "internal", message: "Internal error" }) }], isError: true };
+      }
+    },
   );
 
   return server;

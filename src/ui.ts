@@ -3,6 +3,8 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { FailureLimit } from "./ratelimit.js";
+import { buildReport } from "./report.js";
+import { REPORT_CSS, reportHtml } from "./report-html.js";
 import { PROJECT_ID, Store, TaskError, type Task } from "./store.js";
 
 /**
@@ -76,7 +78,7 @@ function page(
   extra: Record<string, string> = {},
 ): void {
   const nav = session
-    ? `<a href="/ui/">Projects</a><a href="/ui/setup">Set up a machine</a>
+    ? `<a href="/ui/">Projects</a><a href="/ui/metrics">Metrics</a><a href="/ui/setup">Set up a machine</a>
        <span class="muted">${h(session.token_name)}</span>
        <form class="inline" method="post" action="/ui/logout"><input type="hidden" name="csrf" value="${h(session.csrf)}"><button>Sign out</button></form>`
     : "";
@@ -217,7 +219,7 @@ export function createUiHandler(store: Store, opts: UiOptions, limit = new Failu
       if (path === "/" || path === "/ui") return redirect(res, "/ui/");
       if (path === "/ui/style.css") {
         headers(res, 200, "text/css; charset=utf-8", { "cache-control": "max-age=3600" });
-        return void res.end(CSS);
+        return void res.end(CSS + REPORT_CSS);
       }
 
       if (path === "/ui/login") {
@@ -331,6 +333,18 @@ ${t.body ? `<h2>Details</h2><pre>${h(t.body)}</pre>` : ""}${t.result ? `<h2>Resu
 <h2>History</h2><div class="table-wrap"><table><thead><tr><th>When</th><th>What</th><th>Who</th><th>Text</th></tr></thead><tbody>${history}</tbody></table></div>`,
           session,
         );
+      }
+
+      if (path === "/ui/metrics") {
+        const all = store.metrics.listProjects().map((p) => p.project);
+        const chosen = url.searchParams.getAll("project").filter((p) => all.includes(p));
+        const date = (k: string) => {
+          const v = url.searchParams.get(k) ?? "";
+          return /^\d{4}-\d{2}-\d{2}$/.test(v) ? v : undefined;
+        };
+        const q = { projects: chosen.length ? chosen : all, since: date("since"), until: date("until") };
+        const report = buildReport(store.metrics.lines(q.projects), q);
+        return page(res, 200, "Metrics", reportHtml(report, { all, chosen, since: q.since, until: q.until }), session);
       }
 
       if (path === "/ui/setup") return page(res, 200, "Set up a machine", setupPage(store, opts, session.csrf), session);
