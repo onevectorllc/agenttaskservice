@@ -77,12 +77,43 @@ describe("AC-34: calibration", () => {
       t("a", "M", "feature", 600, 1, { outcome: "abandoned" }),
       t("a", "M", "feature", 0, 1, { active_min: null }),
       t("a", "M", "feature", 999),
-      { seq: 5, corrects: "T4", active_min: 90 },
+      { seq: 5, corrects: "T4", size: "M", kind: "feature", eta_h: 1, active_min: 90, outcome: "done" },
       { seq: 6, task: "P1", event: "merged" },
     ]);
     const c = store.metrics.calibration({ size: "M", kind: "feature" });
     expect(c.n).toBe(2);
     expect(c.median_h).toBe(1.25);
+  });
+
+  it("AC-34 (review B5): a correction replaces the line; fields it leaves out don't survive", async () => {
+    const { taskFacts } = await import("../src/metrics.js");
+    store.metrics.push("l", "a", "tasks", [
+      { seq: 1, id: "T1", size: "M", kind: "feature", eta_h: 1, active_min: 60, outcome: "split", tokens: 999 },
+      { seq: 2, id: "T2", size: "S", kind: "bug", eta_h: 1, active_min: 30, outcome: "done" },
+      { seq: 3, corrects: "T1", size: "M", kind: "feature", eta_h: 1, active_min: 70, outcome: "done" },
+    ]);
+    const facts = taskFacts(store.metrics.lines(["a"]));
+    expect(facts.map((f) => [f.id, f.seq, f.outcome, f.tokens])).toEqual([
+      ["T1", 1, "done", undefined],
+      ["T2", 2, "done", undefined],
+    ]);
+  });
+
+  it("AC-34 (review B1): forecast lines sharing an at are all kept; a correction replaces only what it names", async () => {
+    const { effectiveLines } = await import("../src/metrics.js");
+    const at = "2026-11-01T10:00:00Z";
+    store.metrics.push("l", "a", "forecasts", [
+      { seq: 1, at, scope: "P1", type: "plan", finish: "2026-12-02" },
+      { seq: 2, at, scope: "P2", type: "plan", finish: "2026-12-05" },
+      { seq: 3, at, scope: "P2", type: "warning", finish: "2026-12-09" },
+      { seq: 4, corrects: at, scope: "P1", type: "plan", finish: "2026-12-03" },
+    ]);
+    const lines = effectiveLines(store.metrics.lines(["a"]), "forecasts");
+    expect(lines.map((l) => [l.seq, l.data.scope, l.data.type, l.data.finish])).toEqual([
+      [1, "P1", "plan", "2026-12-03"],
+      [2, "P2", "plan", "2026-12-05"],
+      [3, "P2", "warning", "2026-12-09"],
+    ]);
   });
 
   it("AC-34: the whole table without a size", () => {
@@ -222,6 +253,12 @@ describe("AC-35 and AC-36: REST calibration and the sync command", () => {
     expect(shared.metrics.status("sync-reset").max_seq.phases).toBe(0);
     await syncMetrics({ cwd: root, conn: conn() }, () => {});
     expect(shared.metrics.status("sync-reset").max_seq.phases).toBe(2);
+    // The store has more lines than the file: sync.json records only what the file holds.
+    shared.metrics.push("l", "sync-reset", "phases", [{ seq: 3, id: "P3" }]);
+    out.length = 0;
+    expect(await syncMetrics({ cwd: root, conn: conn() }, (s) => out.push(s))).toBe(0);
+    expect(out.join("\n")).toMatch(/append-only/);
+    expect(JSON.parse(readFileSync(join(dir, "sync.json"), "utf8")).acknowledged.phases).toBe(2);
   });
 
   it("AC-36: a wrong token is a refusal (exit 1), and no metrics files is not an error", async () => {
